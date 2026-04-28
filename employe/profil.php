@@ -1,0 +1,589 @@
+<?php
+session_start();
+
+if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'employe') {
+    header('Location: ../login.php');
+    exit();
+}
+
+require_once __DIR__ . '/../config/database.php';
+
+$id_user = $_SESSION['user_id'];
+
+// Récupérer infos employé
+$stmt = $db->prepare("
+    SELECT u.*, s.nom_station, s.localisation
+    FROM utilisateur u
+    LEFT JOIN employe e ON u.id_user = e.id_user
+    LEFT JOIN station s ON e.id_station = s.id_station
+    WHERE u.id_user = ?
+");
+$stmt->execute([$id_user]);
+$employe = $stmt->fetch(PDO::FETCH_ASSOC);
+
+// Récupérer poste si existe
+$poste = null;
+try {
+    $stmt = $db->prepare("SELECT poste FROM employe WHERE id_user = ?");
+    $stmt->execute([$id_user]);
+    $emp = $stmt->fetch();
+    $poste = $emp['poste'] ?? null;
+} catch (Exception $e) {}
+
+$message = '';
+$error = '';
+
+// Changer mot de passe
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['changer_password'])) {
+    try {
+        $passwordActuel = $_POST['password_actuel'];
+        $nouveauPassword = $_POST['nouveau_password'];
+        $confirmerPassword = $_POST['confirmer_password'];
+
+        if (strlen($nouveauPassword) < 6) {
+            throw new Exception('Le mot de passe doit contenir au moins 6 caractères');
+        }
+
+        if ($nouveauPassword !== $confirmerPassword) {
+            throw new Exception('Les mots de passe ne correspondent pas');
+        }
+
+        if (!password_verify($passwordActuel, $employe['password'])) {
+            throw new Exception('Mot de passe actuel incorrect');
+        }
+
+        $hash = password_hash($nouveauPassword, PASSWORD_DEFAULT);
+        $stmt = $db->prepare("UPDATE utilisateur SET password = ? WHERE id_user = ?");
+        $stmt->execute([$hash, $id_user]);
+        
+        $message = "✅ Mot de passe modifié avec succès !";
+    } catch (Exception $e) {
+        $error = "❌ " . $e->getMessage();
+    }
+}
+
+// Stats personnelles
+$stats = ['interventions' => 0, 'taches' => 0];
+
+try {
+    $stmt = $db->prepare("SELECT COUNT(*) as total FROM intervention WHERE declare_par = ?");
+    $stmt->execute([$id_user]);
+    $stats['interventions'] = $stmt->fetch()['total'];
+} catch (Exception $e) {}
+
+try {
+    $stmt = $db->prepare("SELECT id_employe FROM employe WHERE id_user = ?");
+    $stmt->execute([$id_user]);
+    $emp = $stmt->fetch();
+    
+    if ($emp) {
+        $stmt = $db->prepare("SELECT COUNT(*) as total FROM tache WHERE id_employe = ? AND statut = 'termine'");
+        $stmt->execute([$emp['id_employe']]);
+        $stats['taches'] = $stmt->fetch()['total'];
+    }
+} catch (Exception $e) {}
+?>
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mon Profil - MaStation</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        :root {
+            --primary: #3B82F6;
+            --secondary: #8B5CF6;
+            --success: #10B981;
+            --warning: #F59E0B;
+            --danger: #EF4444;
+            --dark: #1E293B;
+            --light: #F1F5F9;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+        }
+
+        .container { max-width: 1200px; margin: 0 auto; padding: 20px; }
+
+        .header {
+            background: white;
+            border-radius: 15px;
+            padding: 25px 30px;
+            margin-bottom: 30px;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .page-title h1 {
+            font-size: 28px;
+            color: var(--dark);
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+
+        .header-actions { display: flex; gap: 10px; }
+
+        .btn {
+            padding: 12px 24px;
+            border-radius: 10px;
+            border: none;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            text-decoration: none;
+            transition: all 0.3s;
+        }
+
+        .btn-primary { background: linear-gradient(135deg, var(--primary), var(--secondary)); color: white; }
+        .btn-secondary { background: white; color: var(--primary); border: 2px solid var(--primary); }
+        .btn:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); }
+
+        .alert {
+            padding: 15px 20px;
+            border-radius: 12px;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-weight: 600;
+        }
+
+        .alert-success { background: rgba(16, 185, 129, 0.1); color: #059669; border-left: 4px solid var(--success); }
+        .alert-error { background: rgba(239, 68, 68, 0.1); color: #DC2626; border-left: 4px solid var(--danger); }
+
+        .profile-grid {
+            display: grid;
+            grid-template-columns: 350px 1fr;
+            gap: 30px;
+            margin-bottom: 30px;
+        }
+
+        .profile-sidebar {
+            background: white;
+            border-radius: 15px;
+            padding: 30px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            text-align: center;
+        }
+
+        .profile-avatar {
+            width: 120px;
+            height: 120px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-size: 48px;
+            font-weight: 800;
+            margin: 0 auto 20px;
+            box-shadow: 0 8px 16px rgba(0, 0, 0, 0.1);
+        }
+
+        .profile-name {
+            font-size: 24px;
+            font-weight: 700;
+            color: var(--dark);
+            margin-bottom: 5px;
+        }
+
+        .profile-role {
+            display: inline-block;
+            padding: 6px 16px;
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            color: white;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 600;
+            margin-bottom: 20px;
+        }
+
+        .profile-stats {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 15px;
+            margin-top: 25px;
+        }
+
+        .stat-item {
+            background: var(--light);
+            padding: 15px;
+            border-radius: 10px;
+        }
+
+        .stat-value {
+            font-size: 24px;
+            font-weight: 800;
+            color: var(--primary);
+            margin-bottom: 5px;
+        }
+
+        .stat-label {
+            font-size: 12px;
+            color: #64748B;
+            text-transform: uppercase;
+            font-weight: 600;
+        }
+
+        .info-card {
+            background: var(--light);
+            padding: 20px;
+            border-radius: 10px;
+            margin-top: 25px;
+        }
+
+        .info-item {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            padding: 12px 0;
+            border-bottom: 1px solid #E2E8F0;
+        }
+
+        .info-item:last-child { border-bottom: none; }
+
+        .info-icon {
+            width: 40px;
+            height: 40px;
+            background: white;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--primary);
+            font-size: 18px;
+        }
+
+        .info-content { flex: 1; }
+
+        .info-label {
+            font-size: 12px;
+            color: #64748B;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+
+        .info-value {
+            font-size: 16px;
+            color: var(--dark);
+            font-weight: 600;
+            margin-top: 2px;
+        }
+
+        .profile-content {
+            background: white;
+            border-radius: 15px;
+            padding: 30px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        }
+
+        .section-title {
+            font-size: 20px;
+            font-weight: 700;
+            color: var(--dark);
+            margin-bottom: 25px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .section-divider {
+            height: 2px;
+            background: var(--light);
+            margin: 30px 0;
+        }
+
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 20px;
+            margin-bottom: 25px;
+        }
+
+        .form-group { margin-bottom: 20px; }
+        .form-group.full-width { grid-column: 1 / -1; }
+
+        .form-label {
+            display: block;
+            font-weight: 600;
+            color: var(--dark);
+            margin-bottom: 8px;
+            font-size: 14px;
+        }
+
+        .form-control {
+            width: 100%;
+            padding: 12px 15px;
+            border: 2px solid #E2E8F0;
+            border-radius: 8px;
+            font-size: 14px;
+            transition: all 0.3s;
+            font-family: 'Inter', sans-serif;
+        }
+
+        .form-control:focus {
+            outline: none;
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+        }
+
+        .form-actions {
+            display: flex;
+            gap: 15px;
+            justify-content: flex-end;
+            padding-top: 20px;
+            border-top: 2px solid var(--light);
+        }
+
+        @media (max-width: 968px) {
+            .profile-grid { grid-template-columns: 1fr; }
+            .form-grid { grid-template-columns: 1fr; }
+        }
+
+        /* Dark Mode */
+        body.dark-mode { background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%); }
+
+        body.dark-mode .header,
+        body.dark-mode .profile-sidebar,
+        body.dark-mode .profile-content,
+        body.dark-mode .stat-item,
+        body.dark-mode .info-card,
+        body.dark-mode .info-icon {
+            background: #1e293b;
+            color: #e2e8f0;
+        }
+
+        body.dark-mode .page-title h1,
+        body.dark-mode .profile-name,
+        body.dark-mode .section-title,
+        body.dark-mode .info-value,
+        body.dark-mode .form-label {
+            color: #f1f5f9;
+        }
+
+        body.dark-mode .stat-label,
+        body.dark-mode .info-label {
+            color: #94a3b8;
+        }
+
+        body.dark-mode .btn-secondary {
+            background: #334155;
+            color: #e2e8f0;
+            border-color: #475569;
+        }
+
+        body.dark-mode .form-control {
+            background: #334155;
+            color: #e2e8f0;
+            border-color: #475569;
+        }
+
+        body.dark-mode .section-divider,
+        body.dark-mode .form-actions {
+            border-color: #334155;
+        }
+
+        body.dark-mode .info-item {
+            border-bottom-color: #334155;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div class="page-title">
+                <h1><i class="fas fa-user-circle"></i> Mon Profil</h1>
+            </div>
+            <div class="header-actions">
+                <button id="themeToggle" class="btn btn-secondary" onclick="toggleTheme()">
+                    <i class="fas fa-moon" id="themeIcon"></i>
+                    <span id="themeText">Mode Nuit</span>
+                </button>
+                <a href="index.php" class="btn btn-secondary">
+                    <i class="fas fa-arrow-left"></i> Retour
+                </a>
+            </div>
+        </div>
+
+        <?php if ($message): ?>
+            <div class="alert alert-success">
+                <i class="fas fa-check-circle"></i> <?= $message ?>
+            </div>
+        <?php endif; ?>
+
+        <?php if ($error): ?>
+            <div class="alert alert-error">
+                <i class="fas fa-exclamation-circle"></i> <?= $error ?>
+            </div>
+        <?php endif; ?>
+
+        <div class="profile-grid">
+            <!-- Sidebar -->
+            <div class="profile-sidebar">
+                <div class="profile-avatar">
+                    <?= strtoupper(substr($employe['prenom'], 0, 1) . substr($employe['nom'], 0, 1)) ?>
+                </div>
+                <div class="profile-name">
+                    <?= htmlspecialchars($employe['prenom'] . ' ' . $employe['nom']) ?>
+                </div>
+                <span class="profile-role">
+                    <i class="fas fa-id-badge"></i> Employé
+                </span>
+
+                <div class="profile-stats">
+                    <div class="stat-item">
+                        <div class="stat-value"><?= $stats['interventions'] ?></div>
+                        <div class="stat-label">Interventions</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="stat-value"><?= $stats['taches'] ?></div>
+                        <div class="stat-label">Tâches OK</div>
+                    </div>
+                </div>
+
+                <div class="info-card">
+                    <?php if ($employe['nom_station']): ?>
+                    <div class="info-item">
+                        <div class="info-icon">
+                            <i class="fas fa-gas-pump"></i>
+                        </div>
+                        <div class="info-content">
+                            <div class="info-label">Station</div>
+                            <div class="info-value"><?= htmlspecialchars($employe['nom_station']) ?></div>
+                        </div>
+                    </div>
+                    <div class="info-item">
+                        <div class="info-icon">
+                            <i class="fas fa-map-marker-alt"></i>
+                        </div>
+                        <div class="info-content">
+                            <div class="info-label">Localisation</div>
+                            <div class="info-value"><?= htmlspecialchars($employe['localisation']) ?></div>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+                    
+                    <?php if ($poste): ?>
+                    <div class="info-item">
+                        <div class="info-icon">
+                            <i class="fas fa-briefcase"></i>
+                        </div>
+                        <div class="info-content">
+                            <div class="info-label">Poste</div>
+                            <div class="info-value"><?= htmlspecialchars(ucfirst($poste)) ?></div>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+                </div>
+            </div>
+
+            <!-- Contenu -->
+            <div class="profile-content">
+                <div class="section-title">
+                    <i class="fas fa-user-edit"></i>
+                    Informations du compte
+                </div>
+
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label class="form-label">Prénom</label>
+                        <input type="text" class="form-control" value="<?= htmlspecialchars($employe['prenom']) ?>" disabled>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label">Nom</label>
+                        <input type="text" class="form-control" value="<?= htmlspecialchars($employe['nom']) ?>" disabled>
+                    </div>
+
+                    <div class="form-group full-width">
+                        <label class="form-label">Email</label>
+                        <input type="email" class="form-control" value="<?= htmlspecialchars($employe['email']) ?>" disabled>
+                    </div>
+                </div>
+
+                <div class="section-divider"></div>
+
+                <div class="section-title">
+                    <i class="fas fa-lock"></i>
+                    Changer mon mot de passe
+                </div>
+
+                <form method="POST">
+                    <div class="form-grid">
+                        <div class="form-group full-width">
+                            <label class="form-label">Mot de passe actuel *</label>
+                            <input type="password" name="password_actuel" class="form-control" required>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="form-label">Nouveau mot de passe *</label>
+                            <input type="password" name="nouveau_password" class="form-control" required minlength="6">
+                            <small style="color: #64748B; font-size: 12px;">Minimum 6 caractères</small>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="form-label">Confirmer le mot de passe *</label>
+                            <input type="password" name="confirmer_password" class="form-control" required>
+                        </div>
+                    </div>
+
+                    <div class="form-actions">
+                        <a href="index.php" class="btn btn-secondary">
+                            <i class="fas fa-times"></i> Annuler
+                        </a>
+                        <button type="submit" name="changer_password" class="btn btn-primary">
+                            <i class="fas fa-save"></i> Modifier le mot de passe
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function toggleTheme() {
+            const body = document.body;
+            const themeIcon = document.getElementById('themeIcon');
+            const themeText = document.getElementById('themeText');
+            
+            body.classList.toggle('dark-mode');
+            
+            if (body.classList.contains('dark-mode')) {
+                themeIcon.className = 'fas fa-sun';
+                themeText.textContent = 'Mode Jour';
+                localStorage.setItem('theme', 'dark');
+            } else {
+                themeIcon.className = 'fas fa-moon';
+                themeText.textContent = 'Mode Nuit';
+                localStorage.setItem('theme', 'light');
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            const savedTheme = localStorage.getItem('theme');
+            const themeIcon = document.getElementById('themeIcon');
+            const themeText = document.getElementById('themeText');
+            
+            if (savedTheme === 'dark') {
+                document.body.classList.add('dark-mode');
+                themeIcon.className = 'fas fa-sun';
+                themeText.textContent = 'Mode Jour';
+            }
+        });
+    </script>
+</body>
+</html>
